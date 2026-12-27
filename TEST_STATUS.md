@@ -1,14 +1,17 @@
-# Initial verification — 2026-12-26
+# Verification — 2026-12-27
 
-- Python 3.12: 35 automated unit/CLI tests passed, including 120 deterministic malformed-structure variants within one test.
-- Core program and optional Tkinter GUI compile successfully.
-- Synthetic triangle: 0 covered errors, 0 warnings.
-- Intentional invalid skeleton: exactly one covered error (SKIN_SKELETON_INVALID).
-- Actual HTML and JSON reports generated for the two synthetic fixtures.
-- Test confirms original model bytes remain unchanged.
+## Version 0.1.1
+- Python 3.12: 45 automated unit/CLI tests passed, including 120 original and 2,000 additional deterministic malformed-structure variants.
+- Regression checks cover invalid scene roots, explicit null references, node transform shapes, non-finite numeric overflow and core material texture references, including valid controls.
+- Both Python modules compile successfully.
+- Original source assets remain unchanged during scans; reports refuse to overwrite existing files.
+- For the current remote CI outcome, see the repository Actions tab.
+
+## Version 0.1.0
+- GitHub Actions passed all four combinations of Windows/Linux and Python 3.10/3.12 on 2026-12-27.
+- Synthetic triangle: zero covered errors and warnings; intentionally invalid skeleton: exactly one covered error.
 
 ## Still open
-- Optional desktop GUI could not be interactively rendered in this headless execution environment (no display server). No live Windows GUI or actual Unity/Godot import test has been performed.
-- GitHub Actions is configured but its remote execution has not yet been observed.
+- No interactive desktop GUI test or actual Unity/Godot engine import has been performed.
+- The utility is limited preflight, not full Khronos glTF conformance verification. Extension-specific checks and many payload checks are intentionally outside scope.
 - No real-world adoption, independent user review or funding-program approval has been established.
-- The utility is limited preflight, not full Khronos glTF conformance verification.

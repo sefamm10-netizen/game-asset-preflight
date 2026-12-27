@@ -4,7 +4,7 @@ A small, dependency-free, offline preflight checker for **glTF 2.0 (.gltf) and G
 
 Game developers often receive a model that looks valid but fails to import correctly because a referenced texture or buffer is missing, the model's node hierarchy is invalid, or the skeleton root is not shared by every joint. This tool reports covered structural problems before an engine import. It is designed to work locally with assets destined for Godot, Unity or other glTF pipelines.
 
-**Version 0.1.0 — initial release.** This is a limited preflight utility, not a complete glTF conformance validator or an engine compatibility certificate.
+**Version 0.1.1 — validation fixes.** This is a limited preflight utility, not a complete glTF conformance validator or an engine compatibility certificate.
 
 ## Start
 
@@ -46,8 +46,8 @@ Reports are deliberately written only to **new** files so an existing report or 
 - External local resources and embedded data URIs; missing or too-short buffers.
 - Buffer-view ranges, basic accessor layout, ranges and component alignment.
 - Image sources and buffer-view MIME declarations; texture references.
-- Mesh/primitive references, attribute counts, basic index-accessor type.
-- Node hierarchy cycles and multiple parents; scene, mesh, skin and camera references.
+- Mesh/primitive references, attribute counts, basic index-accessor type, core material texture references.
+- Node hierarchy cycles and multiple parents; scene root references, basic node-transform shapes, explicit null references.
 - Shared skin-joint ancestor and skeleton-root compatibility; basic inverse-bind matrix metadata.
 - Animation sampler/channel/target references and time-accessor metadata.
 - Batch folder scans; offline JSON and human-readable HTML reports; optional local desktop UI.
@@ -80,9 +80,9 @@ python -m unittest discover -s tests -v
 python -m py_compile asset_preflight.py asset_preflight_gui.py
 ```
 
-The test suite covers valid and deliberately malformed input, buffer/container bounds, local/non-local URI handling, graph cycles, skin roots, reports and CLI exit behavior. GitHub Actions configuration runs the tests on Python 3.10 and 3.12 on Linux and Windows; the workflow is provided but has not run until the repository is published.
+The test suite covers valid and deliberately malformed input, buffer/container bounds, local/non-local URI handling, graph cycles, skin roots, reports and CLI exit behavior. GitHub Actions configuration runs the tests on Python 3.10 and 3.12 on Linux and Windows; see the Actions tab for the current result. The initial 0.1.0 workflow passed all four OS/Python combinations.
 
-See `TEST_STATUS.md` for the actual initial verification results and remaining checks. Please submit minimal synthetic examples rather than private or licensed game assets.
+See `TEST_STATUS.md` for verification results and remaining checks. Please submit minimal synthetic examples rather than private or licensed game assets.
 
 ## Roadmap
 

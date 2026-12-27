@@ -7,6 +7,7 @@ import base64
 import binascii
 import html
 import json
+import math
 import os
 import struct
 import sys
@@ -14,7 +15,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 DEFAULT_MAX_BYTES = 128 * 1024 * 1024
 MAX_ISSUES = 500
 MAX_ITEMS = 100_000
@@ -31,6 +32,11 @@ def integer(value) -> bool:
 
 def nonnegative(value) -> bool:
     return integer(value) and value >= 0
+
+
+def finite_number(value) -> bool:
+    # Python bool is a subclass of int; it is not a JSON number here.
+    return type(value) is int or (type(value) is float and math.isfinite(value))
 
 
 def inside(path: Path, root: Path) -> bool:
@@ -94,6 +100,11 @@ class InvalidAsset(ValueError):
 def strict_json(data: bytes):
     def bad_constant(name):
         raise InvalidAsset("Non-finite JSON number: " + name)
+    def finite_float(value):
+        number = float(value)
+        if not math.isfinite(number):
+            raise InvalidAsset("JSON number exceeds finite floating-point range")
+        return number
     def unique_pairs(pairs):
         obj = {}
         for key, value in pairs:
@@ -103,7 +114,7 @@ def strict_json(data: bytes):
         return obj
     try:
         obj = json.loads(data.decode("utf-8-sig"), parse_constant=bad_constant,
-                         object_pairs_hook=unique_pairs)
+                         object_pairs_hook=unique_pairs, parse_float=finite_float)
     except (UnicodeError, ValueError, RecursionError) as exc:
         raise InvalidAsset("Invalid UTF-8/JSON: " + str(exc)[:180]) from exc
     if not isinstance(obj, dict):
@@ -196,6 +207,12 @@ class Checker:
             return None
         return obj
 
+    def optional_ref(self, obj, key, target, loc):
+        # Absent optional references are permitted; an explicit JSON null is not.
+        if key in obj:
+            return self.ref(obj[key], target, loc)
+        return None
+
     def safe_list(self, value, loc, required=False, nonempty=False):
         if value is None and not required:
             return []
@@ -285,7 +302,7 @@ class Checker:
             shape = TYPE_COMPONENTS.get(ty) if isinstance(ty, str) else None
             if comp is None or shape is None or not integer(count) or count <= 0:
                 self.r.error("INVALID_ACCESSOR_LAYOUT", loc, "Invalid componentType, type, or count.")
-            bv = self.ref(a.get("bufferView"), "bufferViews", loc+"/bufferView", required=False)
+            bv = self.optional_ref(a, "bufferView", "bufferViews", loc+"/bufferView")
             offset = a.get("byteOffset", 0)
             if not nonnegative(offset):
                 self.r.error("INVALID_ACCESSOR_OFFSET", loc+"/byteOffset", "Expected a non-negative integer.")
@@ -336,7 +353,7 @@ class Checker:
                 if not isinstance(im.get("mimeType"), str) or not im["mimeType"]:
                     self.r.error("IMAGE_MIME_TYPE", loc+"/mimeType", "Buffer-view image requires a MIME type.")
         for _, t, loc in self.objects("textures"):
-            self.ref(t.get("sampler"), "samplers", loc+"/sampler", required=False)
+            self.optional_ref(t, "sampler", "samplers", loc+"/sampler")
             if "source" in t:
                 self.ref(t["source"], "images", loc+"/source")
             elif not t.get("extensions"):
@@ -365,19 +382,50 @@ class Checker:
                     a=self.ref(prim["indices"], "accessors", at+"/indices")
                     if a is not None and (a.get("type")!="SCALAR" or a.get("componentType") not in (5121,5123,5125)):
                         self.r.error("INVALID_INDEX_ACCESSOR", at+"/indices", "Indices must use unsigned scalar components.")
-                self.ref(prim.get("material"), "materials", at+"/material", required=False)
+                self.optional_ref(prim, "material", "materials", at+"/material")
                 if "mode" in prim and (not integer(prim["mode"]) or not 0<=prim["mode"]<=6):
                     self.r.error("INVALID_PRIMITIVE_MODE", at+"/mode", "Expected a primitive mode from 0 to 6.")
+
+    def check_materials(self):
+        def texture_info(obj, key, loc):
+            if key not in obj:
+                return
+            info = obj[key]
+            at = loc + "/" + key
+            if not isinstance(info, dict):
+                self.r.error("INVALID_TEXTURE_INFO", at, "Expected a texture-info object.")
+                return
+            self.ref(info.get("index"), "textures", at + "/index")
+            if "texCoord" in info and not nonnegative(info["texCoord"]):
+                self.r.error("INVALID_TEXCOORD", at + "/texCoord", "Expected a non-negative integer.")
+        for _, material, loc in self.objects("materials"):
+            for key in ("normalTexture", "occlusionTexture", "emissiveTexture"):
+                texture_info(material, key, loc)
+            if "pbrMetallicRoughness" in material:
+                pbr = material["pbrMetallicRoughness"]
+                at = loc + "/pbrMetallicRoughness"
+                if not isinstance(pbr, dict):
+                    self.r.error("INVALID_PBR", at, "Expected a material PBR object.")
+                else:
+                    for key in ("baseColorTexture", "metallicRoughnessTexture"):
+                        texture_info(pbr, key, at)
 
     def check_nodes(self):
         n = len(self.arrays["nodes"])
         parents: list[int | None] = [None]*n
         for i,node,loc in self.objects("nodes"):
             for key, target in (("mesh","meshes"),("skin","skins"),("camera","cameras")):
-                self.ref(node.get(key),target,loc+"/"+key,required=False)
+                self.optional_ref(node,key,target,loc+"/"+key)
             if "matrix" in node and any(k in node for k in ("translation","rotation","scale")):
                 self.r.error("MIXED_TRANSFORMS",loc,"A node cannot define both matrix and TRS transforms.")
-            children = self.safe_list(node.get("children"),loc+"/children")
+            for key, length in (("matrix", 16), ("translation", 3), ("rotation", 4), ("scale", 3)):
+                if key in node:
+                    value = node[key]
+                    if (not isinstance(value, list) or len(value) != length or
+                            not all(finite_number(v) for v in value)):
+                        self.r.error("INVALID_NODE_TRANSFORM", loc+"/"+key,
+                                     f"Expected {length} finite numeric values.")
+            children = self.safe_list(node.get("children"),loc+"/children", required="children" in node, nonempty=True)
             seen = set()
             for j,c in enumerate(children):
                 cloc=f"{loc}/children/{j}"
@@ -402,9 +450,18 @@ class Checker:
                 chain.append(cur);local.add(cur);cur=parents[cur]
             done.update(chain)
         for _,scene,loc in self.objects("scenes"):
-            for j,v in enumerate(self.safe_list(scene.get("nodes"),loc+"/nodes")):
-                self.ref(v,"nodes",f"{loc}/nodes/{j}")
-        self.ref(self.doc.get("scene"),"scenes","/scene",required=False)
+            roots = self.safe_list(scene.get("nodes"),loc+"/nodes", required="nodes" in scene, nonempty=True)
+            seen = set()
+            for j,v in enumerate(roots):
+                at = f"{loc}/nodes/{j}"
+                if self.ref(v,"nodes",at) is None:
+                    continue
+                if parents[v] is not None:
+                    self.r.error("SCENE_NODE_NOT_ROOT", at, "Scene nodes must be roots of the node hierarchy.")
+                if v in seen:
+                    self.r.error("DUPLICATE_SCENE_NODE", at, "Scene root indices must be unique.")
+                seen.add(v)
+        self.optional_ref(self.doc,"scene","scenes","/scene")
         return parents
 
     def check_skins(self, parents):
@@ -476,7 +533,7 @@ class Checker:
                 target=c.get("target")
                 if not isinstance(target,dict):
                     self.r.error("INVALID_ANIMATION_TARGET",at+"/target","Expected a target object.");continue
-                self.ref(target.get("node"),"nodes",at+"/target/node",required=False)
+                self.optional_ref(target,"node","nodes",at+"/target/node")
                 if target.get("path") not in ("translation","rotation","scale","weights") and not target.get("extensions"):
                     self.r.warn("UNKNOWN_ANIMATION_PATH",at+"/target/path","Target path is not a supported core path.")
 
@@ -489,6 +546,7 @@ class Checker:
         self.check_buffers()
         self.check_accessors()
         self.check_images_and_meshes()
+        self.check_materials()
         self.check_skins(self.check_nodes())
         self.check_animations()
 
