@@ -137,6 +137,53 @@ class TestPreflight(unittest.TestCase):
         self.assertEqual(subprocess.run(base,capture_output=True).returncode,0)
         self.assertEqual(subprocess.run(base+["--strict"],capture_output=True).returncode,1)
         p.unlink();self.assertEqual(subprocess.run([sys.executable,str(ROOT/"asset_preflight.py"),str(self.root)],capture_output=True).returncode,2)
+    def test_scene_rejects_child_as_root(self):
+        d=model();d["nodes"]=[{"children":[1]},{}];d["scenes"]=[{"nodes":[1]}]
+        self.has(self.check(d), "SCENE_NODE_NOT_ROOT")
+        d["scenes"]=[{"nodes":[0,0]}];self.has(self.check(d), "DUPLICATE_SCENE_NODE")
+        d["scenes"]=[{"nodes":[0]}];self.assertEqual(self.check(d).errors,0)
+    def test_scene_and_children_optional_arrays(self):
+        d=model();d["nodes"][0]["children"]=None;self.has(self.check(d), "INVALID_ARRAY")
+        d=model();d["scenes"][0]["nodes"]=None;self.has(self.check(d), "INVALID_ARRAY")
+        d=model();d["scenes"]=[{}];self.assertEqual(self.check(d).errors,0)
+    def test_explicit_null_optional_references(self):
+        for path in ("mesh", "skin", "camera"):
+            with self.subTest(path=path):
+                d=model();d["nodes"][0][path]=None;self.has(self.check(d), "INVALID_REFERENCE")
+        d=model();d["scene"]=None;self.has(self.check(d), "INVALID_REFERENCE")
+        d=model();d["accessors"][0]["bufferView"]=None;self.has(self.check(d), "INVALID_REFERENCE")
+        d=model();d["textures"]=[{"sampler":None}];self.has(self.check(d), "INVALID_REFERENCE")
+        d=model();d["meshes"][0]["primitives"][0]["material"]=None;self.has(self.check(d), "INVALID_REFERENCE")
+        d=model();d["animations"]=[{"samplers":[{"input":0,"output":0}],"channels":[{"sampler":0,"target":{"node":None,"path":"translation"}}]}];self.has(self.check(d), "INVALID_REFERENCE")
+    def test_invalid_transforms(self):
+        for key,bad in (("translation","bad"),("translation",[0,False,1]),("scale",[1,2]),("rotation",[0,0,0,None]),("matrix",[1]*15)):
+            with self.subTest(key=key,bad=bad):
+                d=model();d["nodes"][0][key]=bad;self.has(self.check(d), "INVALID_NODE_TRANSFORM")
+    def test_valid_transforms(self):
+        d=model();d["nodes"][0].update({"translation":[-1,2.5,0],"scale":[1,2,1],"rotation":[0,0,0,1]});self.assertEqual(self.check(d).errors,0)
+        d=model();d["nodes"][0]["matrix"]=[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1];self.assertEqual(self.check(d).errors,0)
+    def test_nonfinite_json_exponent(self):
+        p=self.root/"overflow.gltf";p.write_text('{"asset":{"version":"2.0"},"nodes":[{"translation":[1e500,0,0]}]}')
+        self.has(ap.scan_asset(p), "ASSET_UNREADABLE")
+    def test_material_texture_refs(self):
+        for key in ("normalTexture","occlusionTexture","emissiveTexture","baseColorTexture","metallicRoughnessTexture"):
+            with self.subTest(key=key):
+                d=model();mat={key:{"index":999}};d["materials"]=[{"pbrMetallicRoughness":mat} if key in ("baseColorTexture","metallicRoughnessTexture") else mat];self.has(self.check(d),"INVALID_REFERENCE")
+    def test_material_texture_shapes(self):
+        d=model();d["materials"]=[{"normalTexture":None,"pbrMetallicRoughness":None}];r=self.check(d);self.has(r,"INVALID_TEXTURE_INFO");self.has(r,"INVALID_PBR")
+        d=model();d["materials"]=[{"normalTexture":{"index":None,"texCoord":-1}}];r=self.check(d);self.has(r,"INVALID_REFERENCE");self.has(r,"INVALID_TEXCOORD")
+    def test_valid_material_texture_refs(self):
+        d=model();d["images"]=[{"uri":"data:image/png;base64,AA=="}];d["textures"]=[{"source":0}];d["materials"]=[{"pbrMetallicRoughness":{"baseColorTexture":{"index":0,"texCoord":0}},"normalTexture":{"index":0}}];d["meshes"][0]["primitives"][0]["material"]=0;self.assertEqual(self.check(d).errors,0)
+    def test_nested_malformed_fuzz(self):
+        rng=random.Random(286)
+        values=[None,True,False,-5,0,1,999999999,0.5,"x",[],{},[None],{"x":None}]
+        keys=["uri","buffer","byteLength","byteOffset","bufferView","componentType","type","count","children","skin","mesh","joints","target","samplers","channels","primitives","attributes","sparse","indices","source","translation","normalTexture","pbrMetallicRoughness","index"]
+        for _ in range(2000):
+            d={"asset":{"version":"2.0"}}
+            for k in rng.sample(ap.ARRAYS,rng.randint(1,5)):
+                nested=[dict(zip(rng.sample(keys,rng.randint(1,5)),rng.choices(values,k=5))) for _ in range(rng.randint(1,4))]
+                d[k]=rng.choice(values+[nested])
+            self.assertIsInstance(self.check(d),ap.AssetReport)
     def test_asset_not_modified(self):
         p=self.write(model());before=p.read_bytes();ap.scan_asset(p);self.assertEqual(p.read_bytes(),before)
     def test_malformed_fuzz(self):
